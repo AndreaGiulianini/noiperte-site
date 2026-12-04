@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Importa i nuovi post di Facebook e Instagram da feed esterni.
+"""Importa i nuovi post di Instagram (e di Facebook, da un feed) sul sito.
 
-Legge uno o più feed (JSON Feed, RSS o Atom, come quelli di RSS.app), salva
-l'immagine di ogni post nuovo in assets/img/ (JPG e WebP, al massimo 720 px),
-aggiunge la voce in tools/social.json e rigenera le card con build-social.py.
+Le fonti possono essere:
+  - instagram:NOME, gli ultimi post di un profilo Instagram pubblico, letti dalla
+    pagina che Instagram offre per incorporare il profilo in un sito
+    (instagram.com/NOME/embed/): niente account, chiavi o servizi esterni;
+  - l'URL o il file di un feed (JSON Feed, RSS o Atom), per esempio scritto a
+    mano per aggiungere un post di Facebook.
+
+Salva l'immagine di ogni post nuovo in assets/img/ (JPG e WebP, al massimo
+720 px), aggiunge la voce in tools/social.json e rigenera le card con
+build-social.py.
 
 Uso:
-  SOCIAL_FEEDS="URL_FEED_FACEBOOK URL_FEED_INSTAGRAM" python3 tools/import-social.py
-  python3 tools/import-social.py URL_O_FILE [URL_O_FILE ...]
+  python3 tools/import-social.py instagram:NOME [URL_O_FILE ...]
+  SOCIAL_FEEDS="instagram:NOME URL_O_FILE" python3 tools/import-social.py
 
 Serve Pillow (pip install pillow). Lo esegue ogni giorno la GitHub Action
-.github/workflows/social.yml, che prende gli URL dal secret SOCIAL_FEEDS.
+.github/workflows/social.yml.
 
 Regole:
   - un post è nuovo se il suo link non è già in social.json e non è più
@@ -50,6 +57,7 @@ MAX_NEW = 12
 MAX_TEXT = 220
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 USER_AGENT = "Mozilla/5.0 (compatible; noiperte-social/1.0; +https://www.noiperte.it)"
+INSTAGRAM_EMBED = "https://www.instagram.com/{}/embed/"
 MIN_TEXT = 12
 FALLBACK_TEXT = {
     "facebook": "Un nuovo {} sulla nostra pagina Facebook.",
@@ -146,7 +154,37 @@ def parse_xml_feed(root):
         }
 
 
+def read_instagram(username):
+    """Gli ultimi post (sei) di un profilo pubblico, dalla sua pagina di incorporamento.
+
+    I dati dei post sono un JSON dentro la pagina, nel campo contextJSON.
+    """
+    raw = fetch(INSTAGRAM_EMBED.format(urllib.parse.quote(username)))
+    page = raw.decode("utf-8", errors="replace")
+    match = re.search(r'"contextJSON":("(?:[^"\\]|\\.)*")', page)
+    if not match:
+        raise ValueError("la pagina del profilo non contiene i post: Instagram l'ha cambiata o chiede il login")
+    context = json.loads(json.loads(match.group(1))).get("context") or {}
+    for entry in context.get("graphql_media") or []:
+        media = entry.get("shortcode_media") or entry
+        code = media.get("shortcode")
+        if not code:
+            continue
+        captions = (media.get("edge_media_to_caption") or {}).get("edges") or []
+        taken = media.get("taken_at_timestamp")
+        yield {
+            "url": f"https://www.instagram.com/p/{code}/",
+            "date": datetime.fromtimestamp(taken, timezone.utc) if taken else None,
+            "text": captions[0].get("node", {}).get("text", "") if captions else "",
+            # Nella pagina gli URL hanno le & scritte come &amp;
+            "image": html.unescape(media.get("display_url") or ""),
+            "video": bool(media.get("is_video")),
+        }
+
+
 def read_feed(source):
+    if source.startswith("instagram:"):
+        return list(read_instagram(source.split(":", 1)[1]))
     raw = fetch(source)
     text = raw.decode("utf-8-sig", errors="replace").lstrip()
     if text.startswith("{"):
@@ -257,7 +295,7 @@ def main():
     sys.stdout.reconfigure(line_buffering=True)  # log in ordine anche nella GitHub Action
     sources = sys.argv[1:] or os.environ.get("SOCIAL_FEEDS", "").split()
     if not sources:
-        sys.exit("Nessun feed: imposta SOCIAL_FEEDS o passa gli URL come argomenti.")
+        sys.exit("Nessuna fonte: passa instagram:NOME o un feed come argomento, o mettili in SOCIAL_FEEDS.")
 
     with open(DATA_FILE, encoding="utf-8") as fh:
         posts = json.load(fh)
@@ -272,13 +310,13 @@ def main():
     for source in sources:
         try:
             found = read_feed(source)
-            print(f"Feed letto: {len(found)} post")
+            print(f"Fonte letta ({source}): {len(found)} post")
             items += found
         except Exception as exc:  # un feed rotto non deve bloccare gli altri
             failures += 1
-            print(f"ATTENZIONE: feed non leggibile ({exc})")
+            print(f"ATTENZIONE: fonte non leggibile ({source}: {exc})")
     if failures == len(sources):
-        sys.exit("Nessun feed leggibile: controlla il servizio esterno e il secret SOCIAL_FEEDS.")
+        sys.exit("Nessuna fonte leggibile: controlla che il profilo Instagram sia pubblico e raggiungibile.")
 
     added = []
     for item in sorted(items, key=lambda i: i["date"] or datetime.min.replace(tzinfo=timezone.utc)):

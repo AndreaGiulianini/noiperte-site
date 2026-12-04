@@ -1,7 +1,10 @@
 name: Aggiorna post social
 
-# Ogni mattina legge i feed esterni (secret SOCIAL_FEEDS), importa i post nuovi
-# di Facebook e Instagram e, se ce ne sono, pubblica le card aggiornate.
+# Ogni mattina legge gli ultimi post del profilo Instagram dalla pagina pubblica
+# che Instagram offre per incorporarlo nei siti (instagram.com/NOME/embed/):
+# nessun account, chiave o servizio a pagamento. Se ci sono post nuovi, pubblica
+# le card aggiornate. I post di Facebook si aggiungono a mano (vedi
+# tools/import-social.py): la pagina li pubblica di rado.
 on:
   schedule:
     - cron: "20 5 * * *"
@@ -19,30 +22,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Installa Pillow
         run: pip install pillow==11.3.0
 
       - name: Importa i post nuovi
         env:
-          SOCIAL_FEEDS: ${{ secrets.SOCIAL_FEEDS }}
-        run: |
-          if [ -z "$SOCIAL_FEEDS" ]; then
-            echo "::notice::Secret SOCIAL_FEEDS non impostato: nessun post da importare."
-            exit 0
-          fi
-          python3 tools/import-social.py
+          INSTAGRAM_PROFILE: gabriellagu57
+        run: python3 tools/import-social.py "instagram:$INSTAGRAM_PROFILE"
 
       - name: Controlla il sito
         run: |
